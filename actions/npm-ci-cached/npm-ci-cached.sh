@@ -5,7 +5,8 @@
 # Restores are hardlinks (`cp -al`), so the cache must be on the same mount as
 # the job workspace. Hardlinked files are shared with the cache: a tool that edits
 # a file inside node_modules in place would change it for every later job. npm
-# never does; new files (e.g. node_modules/.vite) land in the job's own dirs.
+# never does; new files (e.g. node_modules/.vite) land in the job's own dirs. The
+# same applies to the project's own install scripts, which re-run on a restore.
 set -euo pipefail
 
 root="${NODE_MODULES_CACHE_DIR:-}"
@@ -45,6 +46,16 @@ if [[ -f "$entry/.complete" ]]; then
   touch "$entry/.last-used" 2>/dev/null || true
   if restore; then
     echo "Restored node_modules from the runner cache ($(wc -l <"$entry/.dirs") dirs)."
+    # npm ci also runs the root's and each workspace's own install scripts, and
+    # those can write outside node_modules (pointd-pal's site runs `astro sync`
+    # to generate the types eslint needs). A restore has to run them too.
+    scope=()
+    if [[ "$(node -p 'Boolean(require("./package.json").workspaces)')" == true ]]; then
+      scope=(--workspaces --include-workspace-root)
+    fi
+    for event in preinstall install postinstall prepare; do
+      npm run "$event" --if-present "${scope[@]}"
+    done
     exit 0
   fi
   echo "::warning::node_modules cache restore failed; falling back to npm ci"
